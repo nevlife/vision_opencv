@@ -132,7 +132,7 @@ class CvBridge(object):
                          dtype=np.uint8, buffer=cmprs_img_msg.data)
         im = cv2.imdecode(buf, cv2.IMREAD_UNCHANGED)
 
-        if desired_encoding in ('passthrough', 'bgr8'):
+        if desired_encoding == 'passthrough':
             return im
 
         from cv_bridge.boost.cv_bridge_boost import cvtColor2
@@ -183,7 +183,7 @@ class CvBridge(object):
 
         # If the byte order is different between the message and the system.
         if img_msg.is_bigendian == (sys.byteorder == 'little'):
-            im = im.byteswap().view(im.dtype.newbyteorder())
+            im = im.byteswap().newbyteorder()
 
         if desired_encoding == 'passthrough':
             return im
@@ -196,31 +196,6 @@ class CvBridge(object):
             raise CvBridgeError(e)
 
         return res
-
-    def imgmsg_to_cv2_view(self, img_msg, readonly=True):
-        """
-        Return a NumPy view with the message's strides and byte order.
-
-        The buffer is kept alive by the array. Changes to the message data remain
-        visible in the view. No encoding or native byte-order conversion is done.
-        The message data must support the buffer protocol.
-        Set readonly=False to allow writes, including through a DLPack consumer.
-        """
-        import numpy as np
-        dtype, channels = self.encoding_to_dtype_with_channels(img_msg.encoding)
-        dtype = np.dtype(dtype).newbyteorder('>' if img_msg.is_bigendian else '<')
-        pixel_size = dtype.itemsize * channels
-        if img_msg.step < img_msg.width * pixel_size:
-            raise CvBridgeError('Image step is smaller than the pixel row')
-        shape = (img_msg.height, img_msg.width)
-        strides = (img_msg.step, pixel_size)
-        if channels > 1:
-            shape += (channels,)
-            strides += (dtype.itemsize,)
-        buffer = memoryview(img_msg.data)
-        if readonly:
-            buffer = buffer.toreadonly()
-        return np.ndarray(shape=shape, dtype=dtype, buffer=buffer, strides=strides)
 
     def cv2_to_compressed_imgmsg(self, cvim, dst_format='jpg'):
         """
@@ -303,8 +278,7 @@ class CvBridge(object):
                                     % (encoding, cv_type))
         if cvim.dtype.byteorder == '>':
             img_msg.is_bigendian = True
-        if cvim.size:
-            img_msg.data.frombytes(memoryview(np.ascontiguousarray(cvim)).cast('B'))
+        img_msg.data.frombytes(cvim.tobytes())
         img_msg.step = len(img_msg.data) // img_msg.height
 
         return img_msg

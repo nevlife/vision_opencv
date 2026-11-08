@@ -121,7 +121,7 @@ int getCvType(const std::string & encoding)
 /// @cond DOXYGEN_IGNORE
 
 enum Encoding { INVALID = -1, GRAY = 0, RGB, BGR, RGBA, BGRA, YUV422, YUV422_YUY2, BAYER_RGGB, BAYER_BGGR,
-  BAYER_GBRG, BAYER_GRBG, MAX_ENCODING};
+  BAYER_GBRG, BAYER_GRBG};
 
 Encoding getEncoding(const std::string & encoding)
 {
@@ -151,7 +151,7 @@ static const int SAME_FORMAT = -1;
 std::map<std::pair<Encoding, Encoding>, std::vector<int>> getConversionCodes()
 {
   std::map<std::pair<Encoding, Encoding>, std::vector<int>> res;
-  for (int i = 0; i < MAX_ENCODING; ++i) {
+  for (int i = 0; i <= 5; ++i) {
     res[std::pair<Encoding, Encoding>(Encoding(i), Encoding(i))].push_back(SAME_FORMAT);
   }
 
@@ -327,19 +327,27 @@ cv::Mat matFromImage(const sensor_msgs::msg::Image & source)
   return mat_swap;
 }
 
-void convertImage(
-  const cv::Mat & source, cv::Mat & destination,
+// Internal, used by toCvCopy and cvtColor
+CvImagePtr toCvCopyImpl(
+  const cv::Mat & source,
+  const std_msgs::msg::Header & src_header,
   const std::string & src_encoding,
   const std::string & dst_encoding)
 {
+  // Copy metadata
+  CvImagePtr ptr = std::make_shared<CvImage>();
+  ptr->header = src_header;
+
+  // Copy to new buffer if same encoding requested
   if (dst_encoding.empty() || dst_encoding == src_encoding) {
-    source.copyTo(destination);
+    ptr->encoding = src_encoding;
+    source.copyTo(ptr->image);
   } else {
     // Convert the source data to the desired encoding
     const std::vector<int> conversion_codes = getConversionCode(src_encoding, dst_encoding);
     cv::Mat image1 = source;
+    cv::Mat image2;
     for (size_t i = 0; i < conversion_codes.size(); ++i) {
-      cv::Mat image2 = i + 1 == conversion_codes.size() ? destination : cv::Mat();
       int conversion_code = conversion_codes[i];
       if (conversion_code == SAME_FORMAT) {
         // Same number of channels, but different bit depth
@@ -362,21 +370,9 @@ void convertImage(
       }
       image1 = image2;
     }
-    destination = image1;
+    ptr->image = image2;
+    ptr->encoding = dst_encoding;
   }
-}
-
-// Internal, used by toCvCopy and cvtColor
-CvImagePtr toCvCopyImpl(
-  const cv::Mat & source,
-  const std_msgs::msg::Header & src_header,
-  const std::string & src_encoding,
-  const std::string & dst_encoding)
-{
-  CvImagePtr ptr = std::make_shared<CvImage>();
-  ptr->header = src_header;
-  ptr->encoding = dst_encoding.empty() ? src_encoding : dst_encoding;
-  convertImage(source, ptr->image, src_encoding, dst_encoding);
 
   return ptr;
 }
@@ -388,24 +384,6 @@ sensor_msgs::msg::Image::SharedPtr CvImage::toImageMsg() const
   sensor_msgs::msg::Image::SharedPtr ptr = std::make_shared<sensor_msgs::msg::Image>();
   toImageMsg(*ptr);
   return ptr;
-}
-
-sensor_msgs::msg::Image::SharedPtr cvtColorToImageMsg(
-  const CvImage & source, const std::string & encoding)
-{
-  auto message = std::make_shared<sensor_msgs::msg::Image>();
-  message->header = source.header;
-  message->height = source.image.rows;
-  message->width = source.image.cols;
-  message->encoding = encoding.empty() ? source.encoding : encoding;
-  message->is_bigendian = (rcpputils::endian::native == rcpputils::endian::big);
-  const int type = getCvType(message->encoding);
-  message->step = message->width * CV_ELEM_SIZE(type);
-  message->data.resize(message->height * message->step);
-  cv::Mat destination(
-    message->height, message->width, type, message->data.data(), message->step);
-  convertImage(source.image, destination, source.encoding, message->encoding);
-  return message;
 }
 
 void CvImage::toImageMsg(sensor_msgs::msg::Image & ros_image) const
@@ -462,9 +440,9 @@ CvImageConstPtr toCvShare(
   const std::shared_ptr<void const> & tracked_object,
   const std::string & encoding)
 {
-  if ((!encoding.empty() && source.encoding != encoding) ||
-    (source.is_bigendian != (rcpputils::endian::native == rcpputils::endian::big) &&
-    CV_ELEM_SIZE1(getCvType(source.encoding)) > 1))
+  // If the encoding different or the endianness different, you have to copy
+  if ((!encoding.empty() && source.encoding != encoding) || (!source.is_bigendian !=
+    (rcpputils::endian::native != rcpputils::endian::big)))
   {
     return toCvCopy(source, encoding);
   }
@@ -621,7 +599,7 @@ CvImageConstPtr cvtColorForDisplay(
       } else {
         // We choose BGR by default here as we assume people will use OpenCV
         if ((enc::bitDepth(source->encoding) == 8) ||
-          (enc::bitDepth(source->encoding) == 16) ||
+          (enc::bitDepth(source->encoding) == 16) || 
           (enc::bitDepth(source->encoding) == 32))
         {
           encoding = enc::BGR8;
