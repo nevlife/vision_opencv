@@ -35,19 +35,23 @@
 *********************************************************************/
 
 #include <cv_bridge/cv_bridge.hpp>
-#include <cv_bridge/rgb_colors.hpp>
-#include <boost/endian/conversion.hpp>
-#include <opencv2/imgcodecs.hpp>
-#include <opencv2/imgproc/imgproc.hpp>
-#include <sensor_msgs/image_encodings.hpp>
-#include "rcpputils/endian.hpp"
 
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <regex>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <boost/endian/conversion.hpp>
+#include <cv_bridge/rgb_colors.hpp>
+#include <opencv2/imgcodecs.hpp>
+#include <opencv2/imgproc/imgproc.hpp>
+#include <sensor_msgs/image_encodings.hpp>
+
+#include "rcpputils/endian.hpp"
 
 namespace enc = sensor_msgs::image_encodings;
 
@@ -120,8 +124,8 @@ int getCvType(const std::string & encoding)
 
 /// @cond DOXYGEN_IGNORE
 
-enum Encoding { INVALID = -1, GRAY = 0, RGB, BGR, RGBA, BGRA, YUV422, YUV422_YUY2, BAYER_RGGB, BAYER_BGGR,
-  BAYER_GBRG, BAYER_GRBG, MAX_ENCODING};
+enum Encoding { INVALID = -1, GRAY = 0, RGB, BGR, RGBA, BGRA, YUV422, YUV422_YUY2, BAYER_RGGB,
+  BAYER_BGGR, BAYER_GBRG, BAYER_GRBG, MAX_ENCODING};
 
 Encoding getEncoding(const std::string & encoding)
 {
@@ -142,17 +146,17 @@ Encoding getEncoding(const std::string & encoding)
   return INVALID;
 }
 
-static const int SAME_FORMAT = -1;
+static const int SAME_ENCODING = -1;
 
-/** Return a lit of OpenCV conversion codes to get from one Format to the other
- * The key is a pair: <FromFormat, ToFormat> and the value a succession of OpenCV code conversion
+/** Return a list of OpenCV conversion codes to get from one encoding to the other
+ * The key is a pair: <FromEncoding, ToEncoding> and the value a succession of OpenCV code conversion
  * It's not efficient code but it is only called once and the structure is small enough
  */
 std::map<std::pair<Encoding, Encoding>, std::vector<int>> getConversionCodes()
 {
   std::map<std::pair<Encoding, Encoding>, std::vector<int>> res;
   for (int i = 0; i < MAX_ENCODING; ++i) {
-    res[std::pair<Encoding, Encoding>(Encoding(i), Encoding(i))].push_back(SAME_FORMAT);
+    res[std::pair<Encoding, Encoding>(Encoding(i), Encoding(i))].push_back(SAME_ENCODING);
   }
 
   res[std::make_pair(GRAY, RGB)].push_back(cv::COLOR_GRAY2RGB);
@@ -216,36 +220,40 @@ const std::vector<int> getConversionCode(std::string src_encoding, std::string d
 {
   Encoding src_encod = getEncoding(src_encoding);
   Encoding dst_encod = getEncoding(dst_encoding);
-  bool is_src_color_format = enc::isColor(src_encoding) || enc::isMono(src_encoding) ||
-    enc::isBayer(src_encoding) || (src_encoding == enc::YUV422) || (src_encoding == enc::YUV422_YUY2);
-  bool is_dst_color_format = enc::isColor(dst_encoding) || enc::isMono(dst_encoding) ||
-    enc::isBayer(dst_encoding) || (dst_encoding == enc::YUV422) || (dst_encoding == enc::YUV422_YUY2);
+  bool is_src_known_format = enc::isColor(src_encoding) || enc::isMono(src_encoding) ||
+    enc::isBayer(src_encoding) || (src_encoding == enc::YUV422) ||
+    (src_encoding == enc::YUV422_YUY2);
+  bool is_dst_known_format = enc::isColor(dst_encoding) || enc::isMono(dst_encoding) ||
+    enc::isBayer(dst_encoding) || (dst_encoding == enc::YUV422) ||
+    (dst_encoding == enc::YUV422_YUY2);
   bool is_num_channels_the_same =
     (enc::numChannels(src_encoding) == enc::numChannels(dst_encoding));
 
-  // If we have no color info in the source, we can only convert to the same format which
-  // was resolved in the previous condition. Otherwise, fail
-  if (!is_src_color_format) {
-    if (is_dst_color_format) {
-      throw Exception("[" + src_encoding + "] is not a color format. but [" + dst_encoding +
-              "] is. The conversion does not make sense");
+  // A known image format is mono, color, bayer or YUV. If the source is not one (a generic type
+  // such as 16UC1), we can only keep the data as it is. Otherwise, fail
+  if (!is_src_known_format) {
+    if (is_dst_known_format) {
+      throw Exception("Cannot convert from [" + src_encoding + "] to [" + dst_encoding +
+              "]: source encoding is not a known image format (e.g. mono or color), "
+              "so conversion is semantically invalid.");
     }
     if (!is_num_channels_the_same) {
       throw Exception(
               "[" + src_encoding + "] and [" + dst_encoding +
               "] do not have the same number of channel");
     }
-    return std::vector<int>(1, SAME_FORMAT);
+    return std::vector<int>(1, SAME_ENCODING);
   }
 
-  // If we are converting from a color type to a non color type, we can only do so if we stick
-  // to the number of channels
-  if (!is_dst_color_format) {
+  // If we are converting from a known image format to a generic type, we can only do so if we
+  // stick to the number of channels
+  if (!is_dst_known_format) {
     if (!is_num_channels_the_same) {
-      throw Exception("[" + src_encoding + "] is a color format but [" + dst_encoding + "] " +
-              "is not so they must have the same OpenCV type, CV_8UC3, CV16UC1 ....");
+      throw Exception("Cannot convert from [" + src_encoding + "] to [" + dst_encoding +
+              "]: [" + dst_encoding + "] is not a known image format, so both must have the "
+              "same number of channels.");
     }
-    return std::vector<int>(1, SAME_FORMAT);
+    return std::vector<int>(1, SAME_ENCODING);
   }
 
   // If we are converting from a color type to another type, then everything is fine
@@ -265,7 +273,7 @@ const std::vector<int> getConversionCode(std::string src_encoding, std::string d
   if ((enc::bitDepth(src_encoding) != enc::bitDepth(dst_encoding)) &&
     (getEncoding(src_encoding) != getEncoding(dst_encoding)))
   {
-    res.push_back(SAME_FORMAT);
+    res.push_back(SAME_ENCODING);
   }
 
   return res;
@@ -280,7 +288,33 @@ cv::Mat matFromImage(const sensor_msgs::msg::Image & source)
   int byte_depth = enc::bitDepth(source.encoding) / 8;
   int num_channels = enc::numChannels(source.encoding);
 
-  if (source.step < source.width * byte_depth * num_channels) {
+  if (byte_depth <= 0 || num_channels <= 0) {
+    std::stringstream ss;
+    ss << "Image is wrongly formed: invalid byte_depth (" << byte_depth <<
+      ") or num_channels (" << num_channels << ") for encoding '" << source.encoding << "'";
+    throw Exception(ss.str());
+  }
+
+  // cv::Mat stores its dimensions as int
+  if (source.height > static_cast<uint32_t>(std::numeric_limits<int>::max()) ||
+    source.width > static_cast<uint32_t>(std::numeric_limits<int>::max()))
+  {
+    std::stringstream ss;
+    ss << "Image is wrongly formed: height (" << source.height << ") or width (" <<
+      source.width << ") is too large";
+    throw Exception(ss.str());
+  }
+
+  // The fields of the message are 32 bits wide: widen them before multiplying, otherwise the
+  // products wrap around and a message whose data is far smaller than its declared geometry
+  // passes the checks below.
+  const uint64_t width = source.width;
+  const uint64_t height = source.height;
+  const uint64_t step = source.step;
+  const uint64_t min_step =
+    width * static_cast<uint64_t>(byte_depth) * static_cast<uint64_t>(num_channels);
+
+  if (step < min_step) {
     std::stringstream ss;
     ss << "Image is wrongly formed: step < width * byte_depth * num_channels  or  " <<
       source.step << " != " <<
@@ -288,7 +322,7 @@ cv::Mat matFromImage(const sensor_msgs::msg::Image & source)
     throw Exception(ss.str());
   }
 
-  if (source.height * source.step != source.data.size()) {
+  if (height * step != static_cast<uint64_t>(source.data.size())) {
     std::stringstream ss;
     ss << "Image is wrongly formed: height * step != size  or  " << source.height << " * " <<
       source.step << " != " << source.data.size();
@@ -296,10 +330,10 @@ cv::Mat matFromImage(const sensor_msgs::msg::Image & source)
   }
 
   // If the endianness is the same as locally, share the data
-  cv::Mat mat(source.height, source.width, source_type, const_cast<uchar *>(&source.data[0]),
+  cv::Mat mat(source.height, source.width, source_type, const_cast<uchar *>(source.data.data()),
     source.step);
 
-   if ((rcpputils::endian::native == rcpputils::endian::big && source.is_bigendian) ||
+  if ((rcpputils::endian::native == rcpputils::endian::big && source.is_bigendian) ||
     (rcpputils::endian::native == rcpputils::endian::little && !source.is_bigendian) ||
     byte_depth == 1)
   {
@@ -308,7 +342,7 @@ cv::Mat matFromImage(const sensor_msgs::msg::Image & source)
 
   // Otherwise, reinterpret the data as bytes and switch the channels accordingly
   mat = cv::Mat(source.height, source.width, CV_MAKETYPE(CV_8U, num_channels * byte_depth),
-      const_cast<uchar *>(&source.data[0]), source.step);
+      const_cast<uchar *>(source.data.data()), source.step);
   cv::Mat mat_swap(source.height, source.width, mat.type());
 
   std::vector<int> fromTo;
@@ -349,7 +383,7 @@ CvImagePtr toCvCopyImpl(
     cv::Mat image2;
     for (size_t i = 0; i < conversion_codes.size(); ++i) {
       int conversion_code = conversion_codes[i];
-      if (conversion_code == SAME_FORMAT) {
+      if (conversion_code == SAME_ENCODING) {
         // Same number of channels, but different bit depth
         int src_depth = enc::bitDepth(src_encoding);
         int dst_depth = enc::bitDepth(dst_encoding);
@@ -509,13 +543,32 @@ std::string getFormat(Format format)
   throw Exception("Unrecognized image format");
 }
 
+// Whether the format stores 16 bit images. The others store 8 bits per channel.
+static bool keeps16Bits(Format format)
+{
+  switch (format) {
+    case JP2:
+    case PNG:
+    case PGM:
+    case PPM:
+    case TIF:
+    case TIFF:
+      return true;
+    default:
+      return false;
+  }
+}
+
 void CvImage::toCompressedImageMsg(
   sensor_msgs::msg::CompressedImage & ros_image,
   const Format dst_format) const
 {
   ros_image.header = header;
   cv::Mat image;
-  if (encoding == enc::BGR8 || encoding == enc::BGRA8  || encoding == enc::MONO8 || encoding == enc::MONO16)
+  // 16UC1 has the same layout as mono16 (e.g. depth images), so it is encoded as is
+  // instead of being converted to an 8 bit color image.
+  if (encoding == enc::BGR8 || encoding == enc::BGRA8 || encoding == enc::MONO8 ||
+    encoding == enc::MONO16 || encoding == enc::TYPE_16UC1)
   {
     image = this->image;
   } else {
@@ -529,8 +582,22 @@ void CvImage::toCompressedImageMsg(
     image = temp->image;
   }
 
-  std::string format = getFormat(dst_format);
-  ros_image.format = format;
+  if (image.depth() == CV_16U && !keeps16Bits(dst_format)) {
+    // cv::imencode would saturate every value above 255. Scale to 8 bit, as the conversion
+    // from mono16 to mono8 does.
+    cv::Mat image8;
+    image.convertTo(image8, CV_8U, 255.0 / 65535.0);
+    image = image8;
+  }
+
+  const std::string format = getFormat(dst_format);
+  // A reader cannot tell the depth from the bare format and assumes 8 bits, so 16 bit images
+  // are announced as '<type>; <format> compressed', the form the Python cv_bridge uses.
+  if (image.depth() == CV_16U) {
+    ros_image.format = "16UC" + std::to_string(image.channels()) + "; " + format + " compressed";
+  } else {
+    ros_image.format = format;
+  }
   cv::imencode("." + format, image, ros_image.data);
 }
 
@@ -549,24 +616,18 @@ CvImagePtr toCvCopy(const sensor_msgs::msg::CompressedImage & source, const std:
   // Loads as BGR or BGRA.
   const cv::Mat rgb_a = cv::imdecode(in, cv::IMREAD_UNCHANGED);
 
-  if (encoding != enc::MONO16) {
-    switch (rgb_a.channels())
-    {
-      case 4:
-        return toCvCopyImpl(rgb_a, source.header, enc::BGRA8, encoding);
-        break;
-      case 3:
-        return toCvCopyImpl(rgb_a, source.header, enc::BGR8, encoding);
-        break;
-      case 1:
-        return toCvCopyImpl(rgb_a, source.header, enc::MONO8, encoding);
-        break;
-      default:
-        return CvImagePtr();
-    }
-  }
-  else {
-    return toCvCopyImpl(rgb_a, source.header, enc::MONO16, encoding);
+  // Formats such as PNG and TIFF keep 16 bit images, so imdecode returns them as CV_16U.
+  // Label what was decoded with its real depth, so the data is not misinterpreted.
+  const bool is_16bit = rgb_a.depth() == CV_16U;
+  switch (rgb_a.channels()) {
+    case 4:
+      return toCvCopyImpl(rgb_a, source.header, is_16bit ? enc::BGRA16 : enc::BGRA8, encoding);
+    case 3:
+      return toCvCopyImpl(rgb_a, source.header, is_16bit ? enc::BGR16 : enc::BGR8, encoding);
+    case 1:
+      return toCvCopyImpl(rgb_a, source.header, is_16bit ? enc::MONO16 : enc::MONO8, encoding);
+    default:
+      return CvImagePtr();
   }
 }
 
@@ -585,7 +646,7 @@ CvImageConstPtr cvtColorForDisplay(
   std::string encoding = encoding_out;
   if (encoding.empty()) {
     try {
-      // Let's decide upon an output format
+      // Let's decide upon an output encoding
       if (enc::numChannels(source->encoding) == 1) {
         if ((source->encoding == enc::TYPE_32SC1) ||
           (enc::bitDepth(source->encoding) == 8) ||
@@ -619,8 +680,8 @@ CvImageConstPtr cvtColorForDisplay(
       (enc::bitDepth(encoding) != 8))
     {
       throw Exception(
-              "cv_bridge.cvtColorForDisplay() does not have an output encoding \
-               that is color or mono, and has is bit in depth");
+              "cv_bridge.cvtColorForDisplay() does not have an output encoding "
+              "that is color or mono, and has is bit in depth");
     }
   }
 
@@ -651,7 +712,7 @@ CvImageConstPtr cvtColorForDisplay(
   // Perform scaling if asked for
   if (options.do_dynamic_scaling) {
     float inf = std::numeric_limits<float>::infinity();
-    cv::Mat mask = ((source->image!=inf) & (source->image!=-inf));
+    cv::Mat mask = ((source->image != inf) & (source->image != -inf));
     cv::minMaxLoc(source->image, &min_image_value, &max_image_value, NULL, NULL, mask);
     if (min_image_value == max_image_value) {
       CvImagePtr result(new CvImage());
@@ -671,8 +732,8 @@ CvImageConstPtr cvtColorForDisplay(
   if (min_image_value != max_image_value) {
     if (enc::numChannels(source->encoding) != 1) {
       throw Exception(
-              "cv_bridge.cvtColorForDisplay() scaling for images \
-               with more than one channel is unsupported");
+              "cv_bridge.cvtColorForDisplay() scaling for images "
+              "with more than one channel is unsupported");
     }
     CvImagePtr img_scaled(new CvImage());
     img_scaled->header = source->header;
@@ -700,13 +761,13 @@ CvImageConstPtr cvtColorForDisplay(
     return cvtColor(img_scaled, encoding);
   }
 
-  // If no color conversion is possible, we must "guess" the input format
+  // If no color conversion is possible, we must "guess" the input encoding
   CvImagePtr source_typed(new CvImage());
   source_typed->image = source->image;
   source_typed->header = source->header;
   source_typed->encoding = source->encoding;
 
-  // If we get the OpenCV format, if we have 1,3 or 4 channels,
+  // If we get the OpenCV encoding, if we have 1,3 or 4 channels,
   // :we are most likely in mono, BGR or BGRA modes
   if (source->encoding == "CV_8UC1") {
     source_typed->encoding = enc::MONO8;
@@ -728,7 +789,7 @@ CvImageConstPtr cvtColorForDisplay(
   }
 
   try {
-    // Now that the output is a proper color format, try to see if any conversion is possible
+    // Now that the output is a proper color encoding, try to see if any conversion is possible
     return cvtColor(source_typed, encoding);
   } catch (cv_bridge::Exception & e) {
     throw Exception(

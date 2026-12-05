@@ -17,6 +17,9 @@
 
 #include <cstddef>
 #include <memory>
+#include <optional>
+#include <string>
+#include <utility>
 #include <variant>
 
 #include "opencv2/core/mat.hpp"
@@ -24,10 +27,7 @@
 #include "rclcpp/type_adapter.hpp"
 #include "sensor_msgs/msg/image.hpp"
 
-#include "cv_bridge/visibility_control.h"
-
-#include <optional>
-#include <utility>
+#include "cv_bridge/visibility_control.hpp"
 
 namespace cv_bridge
 {
@@ -89,6 +89,7 @@ class ROSCvMatContainer
   static constexpr bool is_bigendian_system = detail::endian::native == detail::endian::big;
 
 public:
+  /// Storage of the sensor_msgs::msg::Image that the cv::Mat may reference.
   using SensorMsgsImageStorageType = std::variant<
     std::nullptr_t,
     std::unique_ptr<sensor_msgs::msg::Image>,
@@ -98,6 +99,7 @@ public:
   CV_BRIDGE_PUBLIC
   ROSCvMatContainer() = default;
 
+  /// Copy constructor, which makes a deep copy of the cv::Mat.
   CV_BRIDGE_PUBLIC
   explicit ROSCvMatContainer(const ROSCvMatContainer & other)
   : header_(other.header_), is_bigendian_(other.is_bigendian_),
@@ -106,6 +108,7 @@ public:
     copy_image(other);
   }
 
+  /// Copy assignment, which makes a deep copy of the cv::Mat.
   CV_BRIDGE_PUBLIC
   ROSCvMatContainer & operator=(const ROSCvMatContainer & other)
   {
@@ -210,7 +213,7 @@ public:
   CV_BRIDGE_PUBLIC
   bool
   is_bigendian() const;
-  
+
   /// Return the encoding override if provided.
   CV_BRIDGE_PUBLIC
   std::optional<std::string>
@@ -246,55 +249,67 @@ private:
 
 }  // namespace cv_bridge
 
-template<>
-struct rclcpp::TypeAdapter<cv_bridge::ROSCvMatContainer, sensor_msgs::msg::Image>
+static void fill_sensor_msgs_image_from_cvmat(
+  const cv::Mat & cv_mat,
+  sensor_msgs::msg::Image & image,
+  const std_msgs::msg::Header & header,
+  const std::optional<std::string> & encoding_override = std::nullopt)
 {
-  using is_specialized = std::true_type;
-  using custom_type = cv_bridge::ROSCvMatContainer;
-  using ros_message_type = sensor_msgs::msg::Image;
+  image.height = cv_mat.rows;
+  image.width = cv_mat.cols;
 
-  static
-  void
-  convert_to_ros_message(
-    const custom_type & source,
-    ros_message_type & destination)
-  {
-    destination.height = source.cv_mat().rows;
-    destination.width = source.cv_mat().cols;
-    const auto& encoding_override = source.encoding_override();
-    if (encoding_override.has_value() && !encoding_override.value().empty())
-    {
-      destination.encoding = encoding_override.value();
-    }
-    else
-    {
-      switch (source.cv_mat().type()) {
+  if (encoding_override.has_value() && !encoding_override.value().empty()) {
+    image.encoding = encoding_override.value();
+  } else {
+    switch (cv_mat.type()) {
       case CV_8UC1:
-        destination.encoding = "mono8";
+        image.encoding = "mono8";
         break;
       case CV_8UC3:
-        destination.encoding = "bgr8";
+        image.encoding = "bgr8";
         break;
       case CV_16SC1:
-        destination.encoding = "mono16";
+        image.encoding = "mono16";
         break;
       case CV_8UC4:
-        destination.encoding = "rgba8";
+        image.encoding = "rgba8";
         break;
       default:
         throw std::runtime_error("unsupported encoding type");
-      }    
     }
-    destination.step = static_cast<sensor_msgs::msg::Image::_step_type>(source.cv_mat().step);
-    size_t size = source.cv_mat().step * source.cv_mat().rows;
-    destination.data.resize(size);
-    memcpy(&destination.data[0], source.cv_mat().data, size);
-    destination.header = source.header();
   }
 
-  static
-  void
-  convert_to_custom(
+  image.step = static_cast<sensor_msgs::msg::Image::_step_type>(cv_mat.step);
+  const size_t size = cv_mat.step * cv_mat.rows;
+  image.data.resize(size);
+  memcpy(&image.data[0], cv_mat.data, size);
+  image.header = header;
+}
+
+/// Type adapter to publish and subscribe to cv_bridge::ROSCvMatContainer as
+/// sensor_msgs::msg::Image.
+template<>
+struct rclcpp::TypeAdapter<cv_bridge::ROSCvMatContainer, sensor_msgs::msg::Image>
+{
+  /// Marks this adapter as specialized
+  using is_specialized = std::true_type;
+  /// The type used in the code
+  using custom_type = cv_bridge::ROSCvMatContainer;
+  /// The message sent over the topic
+  using ros_message_type = sensor_msgs::msg::Image;
+
+  /// Copy the image and the header of the container into a message.
+
+  static void convert_to_ros_message(
+    const custom_type & source,
+    ros_message_type & destination)
+  {
+    fill_sensor_msgs_image_from_cvmat(
+      source.cv_mat(), destination, source.header(), source.encoding_override());
+  }
+
+  /// Copy the message into the container, and reference it from its cv::Mat.
+  static void convert_to_custom(
     const ros_message_type & source,
     custom_type & destination)
   {
